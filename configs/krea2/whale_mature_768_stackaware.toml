@@ -11,7 +11,7 @@
 #   变成纯重复计算，被梯度压掉，只剩画风 LoRA 解释不了的身份 + 场景。
 #   ⚠️ 因此 warmup 必须是 0（任何一步没画风都会把画风吃回去）。
 #
-# 口径：264 (official_gate) + r16/alpha16 + lr1e-4 constant + swap26 + 全梯度检查点。
+# 口径：264 (krea2_full) + r16/alpha16 + lr1e-4 constant + swap26 + 全梯度检查点。
 #
 # 启动：
 #   $env:PYTORCH_CUDA_ALLOC_CONF="backend:cudaMallocAsync"
@@ -25,7 +25,7 @@ model = "D:/myProject/krea2-webui/models/diffusion_models/krea2_raw_nf4_self_con
 
 rank = 16
 alpha = 16.0
-target_preset = "official_gate"   # 264 = 官方 232 + 32 个 mlp.gate
+target_preset = "krea2_full"   # 264 = 官方 232 + 32 个 mlp.gate
 dropout = 0.0
 
 # ── style-in-the-loop ────────────────────────────────────────────────────────

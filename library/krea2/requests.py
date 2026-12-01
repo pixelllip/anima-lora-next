@@ -27,7 +27,7 @@ class TrainRequest:
     # LoRA
     rank: int = 16
     alpha: float = 16.0
-    target_preset: str = "official_gate"             # official_gate(264) | official(232) | attention(160)；attn_mlp 已弃用
+    target_preset: str = "krea2_full"                # krea2_full(264) | official(232) | attention(160)；attn_mlp 已弃用
     dropout: float = 0.0
     # style-in-the-loop：训练人物 LoRA 时挂冻结画风 LoRA（逗号/分号分隔）
     stack_lora_paths: str = ""

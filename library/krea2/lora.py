@@ -28,22 +28,37 @@ from library.models.krea2_raw.lora_targets import (
 )
 
 # 档位表（与 krea2-webui 的 `lora_targets.py::_KREA2_SPEC_PRESETS` 同源）：
-#   official_gate = **264** = 全部 Linear（官方 232 + 32 个 `mlp.gate`）—— 2026-10-13 起的口径，
-#                   r16 下 58.65M 参数；gate 与 mlp.up 同形状**不引入新张量宽度**，
-#                   所以 8GB 卡上 512 档 + swap26 实测 reserved 4.41–4.62GB 跑得动。
+#   krea2_full    = **264** = 全部 Linear（官方 232 + 32 个 `mlp.gate`）—— 2026-10-13 起的口径
+#                   （2026-12-01 由 `official_gate` 改名），r16 下 58.65M 参数；gate 与
+#                   mlp.up 同形状**不引入新张量宽度**，所以 8GB 卡上 512 档 + swap26 实测
+#                   reserved 4.41–4.62GB 跑得动。
 #   official      = 232（官方 DreamBooth 集），r16 下 47.95M —— 8GB 上 1024 档会越线换页。
 #   attention     = 160（只训注意力投影），r16 下 25.03M —— 窄档，留给"就想试注意力学没学到"的场景。
-#   attn_mlp      = 196 —— **已弃用**（2026-10-07 的中间档，被 official_gate 取代），不再接受。
+#   attn_mlp      = 196 —— **已弃用**（2026-10-07 的中间档，被 krea2_full 取代），不再接受。
 SPEC_BY_PRESET = {
-    "official_gate": KREA2_OFFICIAL_GATE_SPEC,
+    "krea2_full": KREA2_OFFICIAL_GATE_SPEC,
     "official": KREA2_LORA_TARGET_SPEC,
     "attention": KREA2_ATTENTION_ONLY_SPEC,
 }
 DEPRECATED_PRESETS = ("attn_mlp",)
+# 2026-12-01 改名：`official_gate` → `krea2_full`（与 krea2-webui 同步）。旧名只让
+# **已落盘的配置**继续可读，不进 SPEC_BY_PRESET、不进 UI 下拉。
+LEGACY_PRESET_ALIASES = {"official_gate": "krea2_full"}
 SUPPORTED_PRESETS = tuple(SPEC_BY_PRESET)
 
 
 def resolve_spec(preset: str):
+    alias = LEGACY_PRESET_ALIASES.get(preset)
+    if alias is not None:
+        import warnings
+
+        warnings.warn(
+            f"target_preset={preset!r} 是旧名（2026-12-01 起改叫 {alias!r}），"
+            f"请更新配置",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        preset = alias
     if preset in DEPRECATED_PRESETS:
         raise SystemExit(
             f"target_preset={preset!r} 已弃用（196 档的中间档）——"

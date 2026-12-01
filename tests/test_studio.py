@@ -385,7 +385,7 @@ def test_krea2_config_is_its_own_table_and_train_submits_the_cli(sandbox):
     info = studio.project_krea2("krea_demo")
     by_key = {f["key"]: f for f in info["fields"]}
     assert by_key["rank"]["type"] == "int"
-    assert by_key["target_preset"]["choices"] == ["official_gate", "official", "attention"]
+    assert by_key["target_preset"]["choices"] == ["krea2_full", "official", "attention"]
     assert info["values"]["output"].endswith("output/ckpt_krea2/krea_demo.safetensors")
 
     saved = studio.save_project_krea2(

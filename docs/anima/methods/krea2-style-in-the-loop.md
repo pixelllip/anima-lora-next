@@ -35,7 +35,7 @@ attention/MLP 的输入特征，人物 LoRA 的残差落不到原特征上 —�
 ## 配置
 
 ```toml
-target_preset = "official_gate"     # 264，人物不只靠 attention 承载身份
+target_preset = "krea2_full"     # 264，人物不只靠 attention 承载身份
 stack_lora_paths = "KNP.safetensors;twinbox.safetensors"
 stack_lora_mode = "pinned"
 stack_lora_strengths = "1.25;1.0"   # 与 paths 一一对应 = 出图强度

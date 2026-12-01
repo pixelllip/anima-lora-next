@@ -125,7 +125,7 @@ block 的 `.weight`，于是优化器 `step()` 报
 目标 Linear 的 `forward` 用闭包补 `up(down(x)) * (alpha/rank)` —— 上游 `library/qwen21/CLAUDE.md`
 与 `library/moss/CLAUDE.md` 早就写了这条纪律（"adapter 要放在 block 外"）。
 
-**还没接的**：`cache.py` / `generate.py`（缓存与推理的 CLI）、`attn_mlp` / `official_gate` 两档
+**还没接的**：`cache.py` / `generate.py`（缓存与推理的 CLI）、`attn_mlp` / `krea2_full` 两档
 target preset、resume、以及把这条 line 挂进 `anima_daemon`（现在只能命令行跑）。
 
 

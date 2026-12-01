@@ -14,7 +14,7 @@ model = "D:/myProject/krea2-webui/models/diffusion_models/krea2_raw_nf4_self_con
 
 rank = 16
 alpha = 16.0
-target_preset = "official_gate"   # 264 = 官方 232 + 32 个 mlp.gate
+target_preset = "krea2_full"   # 264 = 官方 232 + 32 个 mlp.gate
 dropout = 0.0
 
 max_steps = 1000                  # 200 张 × 5 遍

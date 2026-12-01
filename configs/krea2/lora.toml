@@ -2,7 +2,7 @@
 #
 # 口径对齐 krea2-webui 的 **当前** 512 档配置（configs/methods/hiten_krea2_r264_r16_tagnotes_512.toml，
 # 2026-10-18 更新）与最近四天的 findings，逐条如下：
-#   · target = **official_gate / 264**（= 官方 232 + 32 个 mlp.gate；2026-10-13 起的口径）——
+#   · target = **krea2_full / 264**（= 官方 232 + 32 个 mlp.gate；2026-10-13 起的口径）——
 #     r16 下 58.65M 参数。gate 与 mlp.up **同形状、不引入新张量宽度**，所以 8GB 卡能跑；
 #     官方/第三方在用的 Krea-2 风格 LoRA 有 17.7–26.4% 的 delta 能量落在这个 gate 上。
 #     （attention 160 / official 232 两档保留但不再是口径；`attn_mlp` 196 已弃用。）
@@ -13,7 +13,7 @@
 #   · 512 档 **不是精确常量 token**（实测 1008/1024/1040/1050/1064；1024 档才是 4032/4200 两族），
 #     而且 `bucket_no_upscale=true` ⇒ 桶集直接取自 latent 缓存的 (W,H)：
 #     **512 档必须重跑 resize + cache_latents，不能复用 1024 档的 .npz**。
-#   · krea2-webui 在**同一台机器**上的实测（512 / official_gate / swap26 / 全梯度检查点）：
+#   · krea2-webui 在**同一台机器**上的实测（512 / krea2_full / swap26 / 全梯度检查点）：
 #     **7.06–8.55 s/step、reserved 4.41–4.62GB**；1860 步 = 372 张 × 5.0 遍 ≈ 3.6 小时。
 #
 # 缓存目录用的是 krea2-webui 已经做好的 512 档缓存（**只读**：372 张，
@@ -26,7 +26,7 @@ model = "D:/myProject/krea2-webui/models/diffusion_models/krea2_raw_nf4_self_con
 
 rank = 16
 alpha = 16.0
-target_preset = "official_gate"
+target_preset = "krea2_full"
 dropout = 0.0
 
 max_steps = 20

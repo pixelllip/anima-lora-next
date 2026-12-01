@@ -27,8 +27,8 @@ from library.krea2.requests import TrainRequest  # noqa: E402
 def test_train_request_defaults_and_cli():
     req = TrainRequest().apply_cli(["--max_steps", "7", "--rank", "32", "--lr", "1e-4"])
     assert (req.max_steps, req.rank, req.lr) == (7, 32, 1e-4)
-    # 当前口径是 official_gate（264 = 官方 232 + 32 个 mlp.gate），不是 attention(160)
-    assert req.target_preset == "official_gate"
+    # 当前口径是 krea2_full（264 = 官方 232 + 32 个 mlp.gate），不是 attention(160)
+    assert req.target_preset == "krea2_full"
     assert req.blocks_to_swap == 26  # 512 档生产口径
 
 
@@ -48,11 +48,23 @@ def test_train_request_rejects_unknown_key(tmp_path):
 
 
 def test_resolve_spec_presets_and_deprecation():
-    assert set(SPEC_BY_PRESET) == {"official_gate", "official", "attention"}
+    assert set(SPEC_BY_PRESET) == {"krea2_full", "official", "attention"}
     with pytest.raises(SystemExit):
         resolve_spec("attn_mlp")  # 196 档已弃用，不许静默当别的档用
     with pytest.raises(SystemExit):
         resolve_spec("nope")
+
+
+def test_legacy_official_gate_name_still_loads_old_configs():
+    """`official_gate` → `krea2_full`（2026-12-01 改名，与 krea2-webui 同步）。
+
+    已落盘的配置仍带旧名，必须能继续加载（给 DeprecationWarning），但旧名不进
+    SPEC_BY_PRESET，也不该出现在 UI 下拉里。
+    """
+    with pytest.warns(DeprecationWarning):
+        legacy = resolve_spec("official_gate")
+    assert legacy is resolve_spec("krea2_full")
+    assert "official_gate" not in SPEC_BY_PRESET
 
 
 # --- 2. target 选择 -----------------------------------------------------------

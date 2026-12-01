@@ -37,7 +37,7 @@
 # 另有中间档 `KREA2_ATTN_MLP_SPEC`（主 block attn + mlp.up/down = 196 个）：
 # 给「attention-only 学不出东西、但 232 集在 8GB 卡上越线」的场景用。
 # 四档通过 `krea2_target_kwargs(preset)` / `--krea2_target_preset` 选择
-# （`official` / `official_gate` / `attention` / `attn_mlp`）。
+# （`official` / `krea2_full` / `attention` / `attn_mlp`）。
 
 from __future__ import annotations
 
@@ -179,9 +179,16 @@ KREA2_OFFICIAL_GATE_SPEC = Krea2LoRATargetSpec(
 
 _KREA2_SPEC_PRESETS = {
     "official": KREA2_LORA_TARGET_SPEC,
-    "official_gate": KREA2_OFFICIAL_GATE_SPEC,
+    "krea2_full": KREA2_OFFICIAL_GATE_SPEC,
     "attention": KREA2_ATTENTION_ONLY_SPEC,
     "attn_mlp": KREA2_ATTN_MLP_SPEC,
+}
+
+# 2026-12-01 改名：`official_gate` → `krea2_full`（与 krea2-webui 同步）。这一档不是
+# "官方 + 一个额外旋钮"，它就是 Krea-2 DiT 的完整 Linear 集，`official` 反而是它减掉
+# gate 的子集。旧名不放进 `_KREA2_SPEC_PRESETS`，只让**已落盘的配置**继续可读。
+_KREA2_SPEC_PRESET_ALIASES = {
+    "official_gate": "krea2_full",
 }
 
 
@@ -213,14 +220,27 @@ def krea2_target_kwargs(preset: str = "attention") -> dict:
         docs/findings/krea2_official_lora_recipe_audit.md。
       - ``"official"``：官方 DreamBooth 的完整层集合（232 个）。适合 >=12GB 的卡，
         或显存够、要最大容量时。
-      - ``"official_gate"``：官方 232 集 + 全部 32 个 `mlp.gate`（**264**，即"全部
-        Linear"）。动机、风险与代价见 `KREA2_OFFICIAL_GATE_SPEC` 上方注释：画风参照
+      - ``"krea2_full"``：官方 232 集 + 全部 32 个 `mlp.gate`（**264**，即 Krea-2 DiT 的
+        全部 Linear）。动机、风险与代价见 `KREA2_OFFICIAL_GATE_SPEC` 上方注释：画风参照
         `nai_ba_style_krea2-st6000` 把 gate 当作第一大项，而 official 集排除了它。
         它与 `mlp.up` 同形状、不引入新宽度，且 LoRA 键完全被 vanilla ComfyUI 认账。
+        旧名 `official_gate` 仅作加载 alias（2026-12-01 改名）。
       - ``"attn_mlp"``：主 block 的 attn + `mlp.up/down`（**196** 个，中间档）。
         目的见 `KREA2_ATTN_MLP_SPEC` 上方注释：补回 MLP 广度而不引入 232 集的宽张量。
         显存尚未定档，上线前先用 `--memory_probe_jsonl` 复量。
     """
+    if preset not in _KREA2_SPEC_PRESETS:
+        resolved = _KREA2_SPEC_PRESET_ALIASES.get(preset)
+        if resolved is not None:
+            import warnings
+
+            warnings.warn(
+                f"krea2 target preset {preset!r} is a legacy alias of {resolved!r}; "
+                f"update the config to {resolved!r}",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            preset = resolved
     if preset not in _KREA2_SPEC_PRESETS:
         raise ValueError(
             f"unknown Krea-2 LoRA target preset: {preset!r} "

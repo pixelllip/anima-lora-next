@@ -508,8 +508,8 @@ _KREA2_META = {
     "target_preset": {
         "label": "注入目标 target_preset",
         "group": "identity",
-        "choices": ["official_gate", "official", "attention"],
-        "help": "official_gate=264（官方 232 + 32 个 mlp.gate，当前口径）；official=232；attention=160。",
+        "choices": ["krea2_full", "official", "attention"],
+        "help": "krea2_full=264（全部 Linear：官方 232 + 32 个 mlp.gate，当前口径）；official=232；attention=160。",
     },
     "dropout": {"label": "dropout", "group": "identity", "min": 0, "max": 1, "step": 0.01},
     "cache": {
@@ -714,8 +714,8 @@ def _krea2_fields(values: dict, defaults: dict) -> list[dict]:
 
 def _validate_krea2(values: dict) -> None:
     target = str(values.get("target_preset") or "")
-    if target not in {"official_gate", "official", "attention"}:
-        raise StudioError("target_preset 只能是 official_gate / official / attention")
+    if target not in {"krea2_full", "official", "attention"}:
+        raise StudioError("target_preset 只能是 krea2_full / official / attention")
     mode = str(values.get("stack_lora_mode") or "cycle")
     if mode not in {"cycle", "random", "independent", "pinned"}:
         raise StudioError("stack_lora_mode 只能是 cycle / random / independent / pinned")
