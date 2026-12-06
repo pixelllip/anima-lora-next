@@ -1,10 +1,11 @@
 # Krea-2 style-in-the-loop（人物 LoRA × 画风 LoRA 叠加鲁棒）
 
-状态：实验（代码已接入 `library/krea2` 训练线，单测通过；**krea2-webui 侧三画风 `cycle`/600 步已出图复核：
+状态：实验（代码已接入 Krea-2 训练链路；**krea2-webui 侧三画风 `cycle`/600 步已出图复核：
 角色卡 > 人物 LoRA，`@1.0` 仍压画风，见下「边界」**）
-适用版本：当前 main 工作区（2026-10-20）
-入口：`configs/krea2/whale_mature_768_stackaware.toml`
-相关代码：`library/krea2/stack.py`、`library/krea2/lora.py`、`library/krea2/train.py`
+适用版本：当前 main 工作区（2026-12-06 起训练链路改为 `library/krea2_train/` 逐字 vendor）
+入口：`python tasks.py lora METHOD=krea2_lora PRESET=default`（配方键 `stack_lora_*`）
+相关代码：`library/krea2_train/training/stack_lora.py`（生成物，勿手改）、
+`library/krea2_train/networks/lora_anima/**`、`scripts/krea2/sync_from_webui.py`
 相关文档（机制与结论，krea2-webui 仓）：
 `docs/findings/krea2_character_style_entanglement.md`、`docs/methods/stack-aware-character-lora.md`
 
@@ -81,4 +82,10 @@ stack_lora_warmup_steps = 0         # ⚠️ 必须 0
 
 ## 测试
 
-`python -m pytest tests/test_krea2_stack_lora.py -q`
+```powershell
+python -m pytest tests/test_krea2_train_vendor.py -q   # vendor 未漂 + 命令行/配置链与上游同形
+python scripts/krea2/sync_from_webui.py --src ../krea2-webui --check
+```
+
+（旧手写 line 的单测 `test_krea2_stack_lora.py` 已随实现归档到
+`_archive/krea2_legacy/tests/`。）

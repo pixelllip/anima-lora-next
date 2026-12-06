@@ -12,7 +12,7 @@ upstream/main (sorryhyun/anima_lora)      ← 基线，只读
         ▼
 main (本仓库) = 上游 + downstream/** + 少数"补丁文件"（见 §3）
         │
-        ├── library/krea2/  scripts/krea2/  configs/krea2/   ← 计划中的 Krea-2 line（按上游 line 风格）
+        ├── library/krea2_train/  scripts/krea2/  anima_daemon/studio_krea2.py   ← Krea-2 训练链路（逐字 vendor krea2-webui）
         └── gui/i18n/cn_overlay.json + gui/i18n/overlay.py   ← 中文显示补丁（只对 cn 生效）
 ```
 
@@ -57,7 +57,7 @@ pwsh -File scripts\downstream\upstream-sync.ps1 -Merge -Push   # 合完推回 or
 ### 2.3 为什么合并能一直是"小冲突"
 
 因为我们的改动**几乎全是新增文件**（`downstream/**`、`gui/i18n/cn_overlay.json`、
-`gui/i18n/overlay.py`、`library/krea2/**`、`anima_lora_webui/**` …），只有 **16 个上游文件被改过**
+`gui/i18n/overlay.py`、`library/krea2_train/**`、`anima_lora_webui/**` …），只有 **16 个上游文件被改过**
 （§3 的"补丁文件"，机器可读版是 `downstream/owned-paths.txt` 的 `patched` 段）。
 上游改到这 16 个文件时才会有冲突，`upstream-sync` 会把它们点名。
 
@@ -81,9 +81,12 @@ pwsh -File scripts\downstream\upstream-sync.ps1 -Merge -Push   # 合完推回 or
 
 * `DOWNSTREAM.md`、`NOTICE` 里我们那一节
 * `gui/i18n/cn_overlay.json`、`gui/i18n/overlay.py`
+* `library/krea2_train/**`（**Krea-2 训练链路，逐字 vendor 自 `scvxzf1/krea2-webui`**；
+  生成物，勿手改，由 `scripts/krea2/sync_from_webui.py` 写入并校验）、
+  `scripts/krea2/**`、`scripts/tasks/krea2.py`、`anima_daemon/studio_krea2.py`
+  （训练工作台的 Krea-2 表单 → 上游 `base/preset/method` 配置根）、
+  `_archive/krea2_legacy/**`（被替换的手写 trainer 存档）、`configs/krea2/**`（旧扁平配方，仅作记录）
 * `gui/explanations/guides/cn/_fields.json` 的两个补充键（见下）
-* `library/krea2/**`、`scripts/krea2/**`、`configs/krea2/**`、`library/models/krea2_raw/**`
-  （Krea-2 line，按上游 line 风格实现）
 * `anima_daemon/studio.py`、`anima_daemon/easycontrol.py`、`anima_daemon/toolkits.py`
   （训练工作台 / EasyControl / 合并·TensorBoard·实验·队列 的 REST；挂载点在 `server.py`）
 * `anima_lora_webui/**`、`tests/test_webui_server.py`（自有 Web 界面，见「界面策略」）
@@ -91,7 +94,7 @@ pwsh -File scripts\downstream\upstream-sync.ps1 -Merge -Push   # 合完推回 or
   （用 ComfyUI 单文件 int8 convrot / w4a8 权重训练 MOSS，不必下 27 GB bf16）
 * `docs/anima/methods/krea2-style-in-the-loop.md`
 * `scripts/downstream/**`、`.github/workflows/upstream-sync.yml`、`downstream/**`
-* `tests/test_downstream_guards.py`、`tests/test_krea2_line.py`、`tests/test_krea2_stack_lora.py`、
+* `tests/test_downstream_guards.py`、`tests/test_krea2_train_vendor.py`、
   `tests/test_studio.py`、`tests/test_toolkits.py`
 
 **补丁（改了上游文件，合并时可能在冲突清单里）**
@@ -105,6 +108,9 @@ pwsh -File scripts\downstream\upstream-sync.ps1 -Merge -Push   # 合完推回 or
 * `anima_daemon/server.py`（挂 studio / easycontrol / toolkits 三组路由）、`anima_daemon/mcp.py`
   （把 `anima_studio_*` 暴露给 AI 工具）
 * `scripts/tasks/preprocess.py`（Krea-2 预处理钩子）
+* `scripts/tasks/training.py`（`tasks.py lora` 的 Krea-2 分流：`METHOD` 命中
+  `library/krea2_train/configs/methods/krea2*.toml` 时改走 vendored 训练链路，
+  命令行与上游完全一致）
 * `library/lines/adapters.py`（SVD 初始化走 `dequantized_weight()`，量化底模才有意义）
 * `library/moss/loader.py`（`ANIMA_MOSS_{DIT,TE,VAE}_FILE` 单文件分支）、
   `library/moss/model.py`（量化底模的 compute dtype 取 norm，不取 `proj.weight.dtype`）

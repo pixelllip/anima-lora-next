@@ -1,0 +1,581 @@
+# Metadata construction for LoRA training checkpoints.
+#
+# Extracted from train.py to keep the training loop focused on training.
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Metadata key constants
+# ---------------------------------------------------------------------------
+
+SS_METADATA_KEY_V2 = "ss_v2"
+SS_METADATA_KEY_BASE_MODEL_VERSION = "ss_base_model_version"
+SS_METADATA_KEY_NETWORK_MODULE = "ss_network_module"
+SS_METADATA_KEY_NETWORK_DIM = "ss_network_dim"
+SS_METADATA_KEY_NETWORK_ALPHA = "ss_network_alpha"
+SS_METADATA_KEY_NETWORK_ARGS = "ss_network_args"
+
+SS_METADATA_MINIMUM_KEYS = [
+    SS_METADATA_KEY_V2,
+    SS_METADATA_KEY_BASE_MODEL_VERSION,
+    SS_METADATA_KEY_NETWORK_MODULE,
+    SS_METADATA_KEY_NETWORK_DIM,
+    SS_METADATA_KEY_NETWORK_ALPHA,
+    SS_METADATA_KEY_NETWORK_ARGS,
+]
+
+
+def build_minimum_network_metadata(
+    v2: Optional[str],
+    base_model: Optional[str],
+    network_module: str,
+    network_dim: str,
+    network_alpha: str,
+    network_args: Optional[dict],
+) -> dict[str, str]:
+    metadata = {
+        SS_METADATA_KEY_NETWORK_MODULE: network_module,
+        SS_METADATA_KEY_NETWORK_DIM: network_dim,
+        SS_METADATA_KEY_NETWORK_ALPHA: network_alpha,
+    }
+    if v2 is not None:
+        metadata[SS_METADATA_KEY_V2] = v2
+    if base_model is not None:
+        metadata[SS_METADATA_KEY_BASE_MODEL_VERSION] = base_model
+    if network_args is not None:
+        metadata[SS_METADATA_KEY_NETWORK_ARGS] = json.dumps(network_args)
+    return metadata
+
+
+# ---------------------------------------------------------------------------
+# Full training metadata
+# ---------------------------------------------------------------------------
+
+
+def _stack_strengths_for_metadata(raw: Any) -> tuple[float, ...]:
+    """Best-effort pinned-strength list for the metadata stamp (never raises)."""
+    if raw in (None, "", []):
+        return ()
+    try:
+        from library.krea2_train.training.stack_lora import parse_stack_strengths
+
+        parsed = parse_stack_strengths(raw)
+    except Exception:  # pragma: no cover - metadata must not break a save
+        logger.warning("could not normalise stack_lora_strengths=%r", raw)
+        return ()
+    return tuple(parsed or ())
+
+
+def build_training_metadata(
+    args,
+    *,
+    session_id: int,
+    training_started_at: float,
+    text_encoder_lr: Any,
+    optimizer_name: str,
+    optimizer_args: str,
+    model_version: str,
+    num_train_images: int,
+    num_val_images: int,
+    num_reg_images: int,
+    num_batches_per_epoch: int,
+    num_train_epochs: int,
+) -> dict[str, Any]:
+    """Build the base training-session metadata dict from args and locals."""
+    from library.krea2_train.training.hashing import get_git_revision_hash
+
+    return {
+        "ss_session_id": session_id,
+        "ss_training_started_at": training_started_at,
+        "ss_output_name": args.output_name,
+        "ss_learning_rate": args.learning_rate,
+        "ss_text_encoder_lr": text_encoder_lr,
+        "ss_unet_lr": args.unet_lr,
+        "ss_num_train_images": num_train_images,
+        "ss_num_validation_images": num_val_images,
+        "ss_num_reg_images": num_reg_images,
+        "ss_num_batches_per_epoch": num_batches_per_epoch,
+        "ss_num_epochs": num_train_epochs,
+        "ss_gradient_checkpointing": args.gradient_checkpointing,
+        "ss_gradient_accumulation_steps": args.gradient_accumulation_steps,
+        "ss_max_train_steps": args.max_train_steps,
+        "ss_lr_warmup_steps": args.lr_warmup_steps,
+        "ss_lr_scheduler": args.lr_scheduler,
+        "ss_network_module": args.network_module,
+        "ss_network_dim": args.network_dim,
+        "ss_network_alpha": args.network_alpha,
+        "ss_stack_lora_paths": json.dumps(
+            [str(p) for p in (getattr(args, "stack_lora_paths", None) or [])]
+        ),
+        "ss_stack_lora_prob": float(getattr(args, "stack_lora_prob", 0.0) or 0.0),
+        "ss_stack_lora_strength_min": float(
+            getattr(args, "stack_lora_strength_min", 0.5) or 0.0
+        ),
+        "ss_stack_lora_strength_max": float(
+            getattr(args, "stack_lora_strength_max", 1.0) or 0.0
+        ),
+        # The operating point the character delta was trained as a residual on.
+        # Without this, a "pinned" checkpoint is not reproducible at inference.
+        "ss_stack_lora_mode": str(getattr(args, "stack_lora_mode", "cycle") or "cycle"),
+        "ss_stack_lora_strengths": json.dumps(
+            list(
+                _stack_strengths_for_metadata(
+                    getattr(args, "stack_lora_strengths", None)
+                )
+            )
+        ),
+        "ss_stack_lora_strength_jitter": float(
+            getattr(args, "stack_lora_strength_jitter", 0.0) or 0.0
+        ),
+        "ss_network_dropout": args.network_dropout,
+        "ss_mixed_precision": args.mixed_precision,
+        "ss_full_fp16": bool(args.full_fp16),
+        "ss_v2": bool(args.v2),
+        "ss_base_model_version": model_version,
+        "ss_clip_skip": args.clip_skip,
+        "ss_max_token_length": args.max_token_length,
+        "ss_cache_latents": bool(args.cache_latents),
+        "ss_seed": args.seed,
+        "ss_lowram": args.lowram,
+        "ss_noise_offset": args.noise_offset,
+        "ss_multires_noise_iterations": args.multires_noise_iterations,
+        "ss_multires_noise_discount": args.multires_noise_discount,
+        "ss_adaptive_noise_scale": args.adaptive_noise_scale,
+        "ss_zero_terminal_snr": args.zero_terminal_snr,
+        "ss_training_comment": args.training_comment,
+        "ss_sd_scripts_commit_hash": get_git_revision_hash(),
+        "ss_optimizer": optimizer_name
+        + (f"({optimizer_args})" if len(optimizer_args) > 0 else ""),
+        "ss_max_grad_norm": args.max_grad_norm,
+        "ss_caption_dropout_rate": args.caption_dropout_rate,
+        "ss_caption_dropout_every_n_epochs": args.caption_dropout_every_n_epochs,
+        "ss_caption_tag_dropout_rate": args.caption_tag_dropout_rate,
+        "ss_face_crop_aug_range": args.face_crop_aug_range,
+        "ss_prior_loss_weight": args.prior_loss_weight,
+        "ss_min_snr_gamma": args.min_snr_gamma,
+        "ss_scale_weight_norms": args.scale_weight_norms,
+        "ss_ip_noise_gamma": args.ip_noise_gamma,
+        "ss_debiased_estimation": bool(args.debiased_estimation_loss),
+        "ss_noise_offset_random_strength": args.noise_offset_random_strength,
+        "ss_ip_noise_gamma_random_strength": args.ip_noise_gamma_random_strength,
+        "ss_loss_type": args.loss_type,
+        "ss_huber_schedule": args.huber_schedule,
+        "ss_huber_scale": args.huber_scale,
+        "ss_huber_c": args.huber_c,
+        "ss_pseudo_huber_c": args.pseudo_huber_c,
+        "ss_multiscale_loss_weight": args.multiscale_loss_weight,
+        "ss_validation_seed": args.validation_seed,
+        "ss_validation_split": args.validation_split,
+        "ss_validation_split_num": getattr(args, "validation_split_num", 0),
+        "ss_max_validation_steps": args.max_validation_steps,
+        "ss_validate_every_n_epochs": args.validate_every_n_epochs,
+        "ss_validate_every_n_steps": args.validate_every_n_steps,
+        "ss_resize_interpolation": args.resize_interpolation,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Dataset metadata
+# ---------------------------------------------------------------------------
+
+
+def _build_subset_metadata(subset) -> dict[str, Any]:
+    meta = {
+        "img_count": subset.img_count,
+        "num_repeats": subset.num_repeats,
+        "color_aug": bool(subset.color_aug),
+        "flip_aug": bool(subset.flip_aug),
+        "random_crop": bool(subset.random_crop),
+        "keep_tokens": subset.keep_tokens,
+        "keep_tokens_separator": subset.keep_tokens_separator,
+        "secondary_separator": subset.secondary_separator,
+        "enable_wildcard": bool(subset.enable_wildcard),
+        "caption_prefix": subset.caption_prefix,
+        "caption_suffix": subset.caption_suffix,
+        "resize_interpolation": subset.resize_interpolation,
+    }
+    return meta
+
+
+def _build_dataset_metadata_user_config(datasets) -> tuple[list, dict, dict]:
+    """Build dataset metadata when using user_config (multiple datasets)."""
+    datasets_metadata = []
+    tag_frequency: dict = {}
+    dataset_dirs_info: dict = {}
+
+    for dataset in datasets:
+        dataset_metadata = {
+            "is_dreambooth": True,
+            "batch_size_per_device": dataset.batch_size,
+            "num_train_images": dataset.num_train_images,
+            "num_reg_images": dataset.num_reg_images,
+            "tag_frequency": dataset.tag_frequency,
+            "bucket_info": dataset.bucket_info,
+            "resize_interpolation": dataset.resize_interpolation,
+        }
+
+        subsets_metadata = []
+        for subset in dataset.subsets:
+            subset_metadata = _build_subset_metadata(subset)
+
+            image_dir_or_metadata_file = None
+            if subset.image_dir:
+                image_dir = os.path.basename(subset.image_dir)
+                subset_metadata["image_dir"] = image_dir
+                image_dir_or_metadata_file = image_dir
+
+            subset_metadata["class_tokens"] = subset.class_tokens
+            subset_metadata["is_reg"] = subset.is_reg
+            if subset.is_reg:
+                image_dir_or_metadata_file = None
+
+            subsets_metadata.append(subset_metadata)
+
+            if image_dir_or_metadata_file is not None:
+                v = image_dir_or_metadata_file
+                i = 2
+                while v in dataset_dirs_info:
+                    v = image_dir_or_metadata_file + f" ({i})"
+                    i += 1
+                image_dir_or_metadata_file = v
+
+                dataset_dirs_info[image_dir_or_metadata_file] = {
+                    "n_repeats": subset.num_repeats,
+                    "img_count": subset.img_count,
+                }
+
+        dataset_metadata["subsets"] = subsets_metadata
+        datasets_metadata.append(dataset_metadata)
+
+        for ds_dir_name, ds_freq_for_dir in dataset.tag_frequency.items():
+            if ds_dir_name in tag_frequency:
+                continue
+            tag_frequency[ds_dir_name] = ds_freq_for_dir
+
+    return datasets_metadata, tag_frequency, dataset_dirs_info
+
+
+def add_dataset_metadata(
+    metadata: dict[str, Any],
+    train_dataset_group,
+    args,
+    *,
+    use_user_config: bool,
+    use_dreambooth_method: bool,
+    total_batch_size: int,
+) -> None:
+    """Add dataset-related metadata to *metadata* in place."""
+    if use_user_config:
+        datasets_metadata, tag_frequency, dataset_dirs_info = (
+            _build_dataset_metadata_user_config(train_dataset_group.datasets)
+        )
+        metadata["ss_datasets"] = json.dumps(datasets_metadata)
+        metadata["ss_tag_frequency"] = json.dumps(tag_frequency)
+        metadata["ss_dataset_dirs"] = json.dumps(dataset_dirs_info)
+    else:
+        assert len(train_dataset_group.datasets) == 1, (
+            f"There should be a single dataset but {len(train_dataset_group.datasets)} found. "
+            "This seems to be a bug."
+        )
+
+        dataset = train_dataset_group.datasets[0]
+
+        dataset_dirs_info: dict = {}
+        reg_dataset_dirs_info: dict = {}
+        if use_dreambooth_method:
+            for subset in dataset.subsets:
+                info = reg_dataset_dirs_info if subset.is_reg else dataset_dirs_info
+                info[os.path.basename(subset.image_dir)] = {
+                    "n_repeats": subset.num_repeats,
+                    "img_count": subset.img_count,
+                }
+        else:
+            for subset in dataset.subsets:
+                dataset_dirs_info[os.path.basename(subset.metadata_file)] = {
+                    "n_repeats": subset.num_repeats,
+                    "img_count": subset.img_count,
+                }
+
+        metadata.update(
+            {
+                "ss_batch_size_per_device": args.train_batch_size,
+                "ss_total_batch_size": total_batch_size,
+                "ss_color_aug": bool(args.color_aug),
+                "ss_flip_aug": bool(args.flip_aug),
+                "ss_random_crop": bool(args.random_crop),
+                "ss_keep_tokens": args.keep_tokens,
+                "ss_dataset_dirs": json.dumps(dataset_dirs_info),
+                "ss_reg_dataset_dirs": json.dumps(reg_dataset_dirs_info),
+                "ss_tag_frequency": json.dumps(dataset.tag_frequency),
+                "ss_bucket_info": json.dumps(dataset.bucket_info),
+            }
+        )
+
+
+# ---------------------------------------------------------------------------
+# Trigger phrase detection
+# ---------------------------------------------------------------------------
+
+#: 本仓库的触发词约定：caption 里以 `@` 开头的那个标签（`@artist` 约定），
+#: 例如 "@Twinbox" / "@natsuki marina" / "@starrail"。训练时它一般是首个标签。
+TRIGGER_PREFIX = "@"
+
+
+def _caption_files_for_subset(subset, limit: int) -> list[str]:
+    image_dir = getattr(subset, "image_dir", None) or getattr(
+        subset, "metadata_file", None
+    )
+    if not image_dir or not os.path.isdir(image_dir):
+        return []
+    ext = getattr(subset, "caption_extension", None) or ".txt"
+    if not ext.startswith("."):
+        ext = "." + ext
+    names = sorted(n for n in os.listdir(image_dir) if n.endswith(ext))
+    return [os.path.join(image_dir, n) for n in names[:limit]]
+
+
+def _trigger_tags_in_caption(text: str) -> list[str]:
+    """Return the `@`-prefixed comma-separated tags of one caption, in order."""
+    out = []
+    for raw in text.split(","):
+        tag = raw.strip()
+        if tag.startswith(TRIGGER_PREFIX) and len(tag) > 1:
+            out.append(tag)
+    return out
+
+
+def detect_trigger_phrase(
+    train_dataset_group, *, max_files_per_subset: int = 64
+) -> Optional[str]:
+    """Infer the LoRA trigger phrase from the caption sidecars.
+
+    ``dataset.tag_frequency`` cannot be used here: those tags are lowercased, so
+    the casing the text encoder was actually trained on is lost. Reading the
+    caption files keeps the original casing (``@Twinbox``, not ``@twinbox``).
+
+    Returns the `@` tag present in **every** caption read, preferring the one
+    that consistently leads the caption. Returns None when nothing qualifies —
+    writing no trigger is better than writing a wrong one.
+    """
+    paths: list[str] = []
+    try:
+        for dataset in getattr(train_dataset_group, "datasets", []) or []:
+            for subset in getattr(dataset, "subsets", []) or []:
+                paths.extend(_caption_files_for_subset(subset, max_files_per_subset))
+    except Exception:
+        return None
+    if not paths:
+        return None
+
+    counts: dict[str, int] = {}
+    casing: dict[str, str] = {}
+    leads: dict[str, int] = {}
+    order: list[str] = []
+    read = 0
+    for path in paths:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                tags = _trigger_tags_in_caption(fh.read())
+        except Exception:
+            continue
+        read += 1
+        if not tags:
+            continue
+        seen: set[str] = set()
+        for idx, tag in enumerate(tags):
+            key = tag.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            if key not in counts:
+                counts[key] = 0
+                casing[key] = tag
+                leads[key] = 0
+                order.append(key)
+            counts[key] += 1
+            if idx == 0:
+                leads[key] += 1
+
+    if read == 0:
+        return None
+    candidates = [k for k in order if counts[k] == read]
+    if not candidates:
+        return None
+    best = max(candidates, key=lambda k: (leads[k], -order.index(k)))
+    return casing[best]
+
+
+def stamp_trigger_phrase(args, train_dataset_group) -> Optional[str]:
+    """Auto-fill ``args.metadata_trigger_phrase`` from the dataset captions.
+
+    An explicit value (CLI/TOML ``metadata_trigger_phrase``) always wins.
+    Detection failure is non-fatal and writes nothing. The value lands in the
+    checkpoint as both ``modelspec.trigger_phrase`` (ModelSpec) and
+    ``modelspec.trigger_word`` (the key community loaders such as
+    ComfyUI-Anima-Remap's autocomplete read) via ``train_util``'s generic
+    ``metadata_*`` passthrough plus the alias in ``sai_spec``.
+    """
+    explicit = getattr(args, "metadata_trigger_phrase", None)
+    if explicit:
+        return explicit
+    try:
+        detected = detect_trigger_phrase(train_dataset_group)
+    except Exception as exc:  # defensive: never fail training over metadata
+        logger.warning(f"trigger phrase auto-detection failed: {exc}")
+        return None
+    if detected:
+        args.metadata_trigger_phrase = detected
+        logger.info(f"auto-detected trigger phrase from captions: {detected}")
+    return detected
+
+
+# ---------------------------------------------------------------------------
+# Model / VAE hash metadata
+# ---------------------------------------------------------------------------
+
+
+
+def update_anima_metadata(metadata: dict[str, Any], args) -> None:
+    """Stamp Anima-specific training knobs into checkpoint metadata."""
+    metadata["ss_weighting_scheme"] = args.weighting_scheme
+    metadata["ss_logit_mean"] = args.logit_mean
+    metadata["ss_logit_std"] = args.logit_std
+    metadata["ss_mode_scale"] = args.mode_scale
+    metadata["ss_min_snr_gamma"] = str(getattr(args, "min_snr_gamma", None))
+    metadata["ss_p2_gamma"] = str(getattr(args, "p2_gamma", None))
+    metadata["ss_p2_k"] = str(getattr(args, "p2_k", None))
+    metadata["ss_velocity_direction_loss_weight"] = str(
+        getattr(args, "velocity_direction_loss_weight", 0.0)
+    )
+    metadata["ss_prior_preservation_weight"] = str(
+        getattr(args, "prior_preservation_weight", 0.0)
+    )
+    metadata["ss_blank_prompt_preservation"] = str(
+        getattr(args, "blank_prompt_preservation", False)
+    )
+    metadata["ss_diff_output_preservation_trigger"] = str(
+        getattr(args, "diff_output_preservation_trigger", None)
+    )
+    metadata["ss_diff_output_preservation_class"] = str(
+        getattr(args, "diff_output_preservation_class", None)
+    )
+    metadata["ss_inverted_mask_prior_weight"] = str(
+        getattr(args, "inverted_mask_prior_weight", 0.0)
+    )
+    metadata["ss_mask_loss_normalize"] = str(
+        getattr(args, "mask_loss_normalize", "none")
+    )
+    metadata["ss_foreground_loss_weight"] = str(
+        getattr(args, "foreground_loss_weight", 1.0)
+    )
+    for key in (
+        "adaptive_personalization_observe",
+        "adaptive_personalization_timestep_bins",
+        "adaptive_personalization_ema_decay",
+        "adaptive_personalization_probe_every_n_steps",
+        "adaptive_personalization_gamma_scale",
+        "adaptive_personalization_loss_weighting",
+        "adaptive_personalization_min_bin_samples",
+        "adaptive_personalization_denoise_weight_min",
+        "adaptive_personalization_affine",
+        "adaptive_personalization_affine_probability_max",
+        "adaptive_personalization_affine_rotation_deg",
+        "adaptive_personalization_affine_translation",
+        "adaptive_personalization_affine_scale_delta",
+    ):
+        metadata[f"ss_{key}"] = str(getattr(args, key, None))
+    metadata["ss_timestep_sampling"] = args.timestep_sampling
+    metadata["ss_sigmoid_scale"] = args.sigmoid_scale
+    metadata["ss_discrete_flow_shift"] = args.discrete_flow_shift
+
+    # Optional ConvRot W8A* training base path (default bf16 → still stamp for clarity).
+    base_compute = str(getattr(args, "base_compute", "bf16") or "bf16")
+    metadata["ss_base_compute"] = base_compute
+    # NF4 (Krea-2 QLoRA) 只盖 ss_base_compute; ConvRot 元数据 (group/scope/
+    # hadamard/...) 是 anima 专用量化参数, 不适用 NF4. 跳过避免误导.
+    if base_compute.strip().lower() not in {
+        "bf16", "fp16", "none", "off", "", "nf4"
+    }:
+        metadata["ss_convrot_group_size"] = str(
+            getattr(args, "convrot_group_size", 256)
+        )
+        metadata["ss_convrot_scope"] = str(getattr(args, "convrot_scope", "mlp"))
+        hadamard = str(
+            getattr(args, "convrot_hadamard", "sylvester") or "sylvester"
+        ).strip().lower()
+        if hadamard in {"regular", "reg", "paper", "convrot"}:
+            hadamard = "regular"
+        else:
+            hadamard = "sylvester"
+        metadata["ss_convrot_hadamard"] = hadamard
+        metadata["ss_convrot_weight_source"] = str(
+            getattr(args, "convrot_weight_source", "online_from_bf16")
+        )
+        metadata["ss_convrot_min_in_features"] = str(
+            getattr(args, "convrot_min_in_features", 0) or 0
+        )
+        metadata["ss_convrot_largest_in_features_only"] = str(
+            bool(getattr(args, "convrot_largest_in_features_only", False))
+        ).lower()
+        large_mode = getattr(args, "convrot_large_layer_mode", None)
+        if large_mode:
+            metadata["ss_convrot_large_layer_mode"] = str(large_mode)
+            metadata["ss_convrot_large_min_in_features"] = str(
+                getattr(args, "convrot_large_min_in_features", "") or ""
+            )
+        mode = base_compute.strip().lower().removesuffix("_convrot")
+        if mode in {"w8a16", "w8a8"}:
+            metadata["ss_convrot_mode"] = mode
+
+
+def add_model_hash_metadata(metadata: dict[str, Any], args) -> None:
+    """Add model name/hash and VAE name/hash entries to *metadata* in place."""
+    from library.krea2_train.training.hashing import model_hash, calculate_sha256
+
+    if args.pretrained_model_name_or_path is not None:
+        sd_model_name = args.pretrained_model_name_or_path
+        if os.path.exists(sd_model_name):
+            metadata["ss_sd_model_hash"] = model_hash(sd_model_name)
+            metadata["ss_new_sd_model_hash"] = calculate_sha256(sd_model_name)
+            sd_model_name = os.path.basename(sd_model_name)
+        metadata["ss_sd_model_name"] = sd_model_name
+
+    if args.vae is not None:
+        vae_name = args.vae
+        if os.path.exists(vae_name):
+            metadata["ss_vae_hash"] = model_hash(vae_name)
+            metadata["ss_new_vae_hash"] = calculate_sha256(vae_name)
+            vae_name = os.path.basename(vae_name)
+        metadata["ss_vae_name"] = vae_name
+
+
+# ---------------------------------------------------------------------------
+# Finalization
+# ---------------------------------------------------------------------------
+
+
+def finalize_metadata(
+    metadata: dict[str, Any],
+    *,
+    net_kwargs: Optional[dict] = None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Stringify all values and extract minimum metadata for filtering.
+
+    Returns (metadata, minimum_metadata) — both with string values.
+    """
+    if net_kwargs:
+        metadata["ss_network_args"] = json.dumps(net_kwargs)
+
+    metadata = {k: str(v) for k, v in metadata.items()}
+
+    minimum_metadata = {
+        k: metadata[k] for k in SS_METADATA_MINIMUM_KEYS if k in metadata
+    }
+    return metadata, minimum_metadata

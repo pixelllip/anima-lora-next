@@ -1,25 +1,68 @@
 # Krea-2 line —— 计划落点（按上游的 "line" 风格）
 
-这个目录**目前只是占位**：Krea-2 训练/推理还没迁进来。放这里是为了先把落点定下来，
-避免以后又变成"往 Anima 训练器里塞 model_family 开关"那种改法。
+> 状态：**已被 2026-12-06 的决定取代**，保留作历史与理由记录。
+> 适用版本：Krea-2 走 `library/krea2_train/`（逐字 vendor `krea2-webui`）之后。
+> 入口命令：`python tasks.py lora METHOD=krea2_lora_4060_8gb PRESET=<preset>`
+> 相关代码：`library/krea2_train/**`（生成物）、`scripts/krea2/sync_from_webui.py`（唯一写入者）、
+> `scripts/krea2/train.py`（入口壳）、`scripts/tasks/krea2.py`（`tasks.py lora` 分流）
+
+## 为什么最后没有按"moss 风格的新 line"落地
+
+下面这张表是 2026-10-18 的落点计划：把 Krea-2 重写成一条与 `library/moss/` 同构的独立
+line（`requests.py` / `loader.py` / `lora.py` / `train.py` …）。实际按它做出来的
+旧手写的 `train/lora/data/requests/stack.py`（现存于 `_archive/krea2_legacy/library/krea2/`） 与 `krea2-webui` 的训练语义开始分叉
+（σ 采样停在已废弃的 `sigma`、LoRA 注入改成 block 外的 holder、数据集没有桶/顺序策略、
+没有 caption dropout + uncond sidecar、保存的 metadata 只有子集），用户口径是
+**"所有逻辑应与 krea2-webui 相同"**，而不是"同构但另写一份"。
+
+现在的事实：`krea2-webui` 的训练链路本身不是可抽取的模块（真实 import 闭包 127 模块 /
+4.07 万行，`training/` 与 `networks/lora_anima/` 是"一个训练器同时服务两个模型族"的写法），
+所以采用**逐字 vendor**：`scripts/krea2/sync_from_webui.py` 按 import 闭包复制文件，只改写
+指向包内的 import 语句，`VENDOR.toml` 记录源提交与逐文件 sha256，
+`tests/test_krea2_train_vendor.py` 用 `--check` + `--print-config` 对齐守住"没漂"。
+
+代价与边界：
+- 副本 221 文件 / 约 6.2 万行，**不可手改**；上游变了就重跑 sync；
+- 配置快照在 `library/krea2_train/configs/`（`base.toml` / `presets.toml` / `methods/krea2*.toml`），
+  不覆盖本仓 `configs/`（那是上游 Anima 线）；
+- 唯一的运行期适配是入口壳把 `load_method_preset` 的 `configs_dir` 指到该快照（merge 逻辑不动）；
+- `anima-lora-next` 自己的 MOSS / Anima 线完全不受影响。
+
+### 收尾（2026-12-06 当轮已完成）
+
+1. ~~删掉旧的手写 line~~：已原样归档到 `_archive/krea2_legacy/`（连工作区未提交改动一起）；
+   活动树里的 `library` 下 `krea2` / `krea2_raw` 两个旧目录、两个旧单测与 `_snap_probe.py`
+   均已移除。
+2. ~~`anima_daemon/studio.py` 的 Krea-2 stage~~：改由 `anima_daemon/studio_krea2.py` 生成
+   `<project>/krea2-configs/{base.toml,presets.toml,methods/<slug>.toml}`，job argv 变成
+   `scripts/krea2/train.py --method <slug> --preset default` + `ANIMA_CONFIGS_ROOT`；
+   表单新增 `image_dir`（上游 base.toml 的 `resized_image_dir`），其余旧键归到
+   「旧链路参数（新链路不读取）」组。
+3. 用户自己的扁平配方（`configs/krea2/*.toml`）保留作参数记录，对照表写在
+   `configs/krea2/README.md`；新配方应放用户配置根并用 `ANIMA_CONFIGS_ROOT` 指过去。
+
+---
+
+以下为 2026-10-18 的原始落点计划（历史）。
+
 
 上游对"多一个模型"的既有做法（`library/moss/`、`library/qwen21/` + `scripts/<line>/` +
 `configs/<line>/` + `gui/lines/`）是**一条独立 line**，而不是在 Anima 里加分支：
 
 | 落点 | 装什么 | 参考上游哪条线 |
 | --- | --- | --- |
-| `library/krea2/requests.py` | torch-free 的 `CacheRequest` / `TrainRequest`（每个 flag 的唯一真源） | `library/moss/requests.py` |
-| `library/krea2/loader.py` | 分阶段加载（TE → encode → free → DiT → VAE），NF4 自包含底模 | `library/moss/loader.py` |
-| `library/krea2/lora.py` | LoRA/LoKr/LoHa 绑定，**放在 block 外**（块交换会搬走 block 内的 `.weight`） | `library/lines/adapters.py` |
-| `library/krea2/dit.py` | SingleStream MMDiT（裸移植，非 diffusers） | `library/moss/model.py` |
-| `library/krea2/strategy.py` | Qwen3-VL 文本链（ChatML tokenize + 12 层 MFA + R1 mask 契约） | `library/qwen21/` |
-| `library/krea2/sampling.py` | 官方 Euler + log-sigmoid mu shift | `library/moss/generate.py` |
-| `library/krea2/train.py` / `cache.py` / `generate.py` | `run_train` / `run_cache` / `run_generate(req)` | 同上 |
+| `_archive/krea2_legacy/library/krea2/requests.py` | torch-free 的 `CacheRequest` / `TrainRequest`（每个 flag 的唯一真源） | `library/moss/requests.py` |
+| `_archive/krea2_legacy/library/krea2/loader.py` | 分阶段加载（TE → encode → free → DiT → VAE），NF4 自包含底模 | `library/moss/loader.py` |
+| `_archive/krea2_legacy/library/krea2/lora.py` | LoRA/LoKr/LoHa 绑定，**放在 block 外**（块交换会搬走 block 内的 `.weight`） | `library/lines/adapters.py` |
+| `_archive/krea2_legacy/library/krea2/dit.py` | SingleStream MMDiT（裸移植，非 diffusers） | `library/moss/model.py` |
+| `_archive/krea2_legacy/library/krea2/strategy.py` | Qwen3-VL 文本链（ChatML tokenize + 12 层 MFA + R1 mask 契约） | `library/qwen21/` |
+| `_archive/krea2_legacy/library/krea2/sampling.py` | 官方 Euler + log-sigmoid mu shift | `library/moss/generate.py` |
+| `_archive/krea2_legacy/library/krea2/train.py` / `cache.py` / `generate.py` | `run_train` / `run_cache` / `run_generate(req)` | 同上 |
 | `scripts/krea2/{cache,train,generate}.py` | 薄 CLI 壳（`--config <toml>`） | `scripts/moss/*.py` |
 | `configs/krea2/lora.toml` | 键 = `TrainRequest` 字段名（不是 base/preset/method 链） | `configs/moss/lora.toml` |
 
 **能直接搬的**（来自 `scvxzf1/krea2-webui`，MIT，见 `NOTICE`）：
-`library/models/krea2_raw/` 那 4.2k LOC —— `dit.py` / `weights.py` / `quantize.py`(NF4) /
+`_archive/krea2_legacy/library/krea2_raw/` 那 4.2k LOC —— `dit.py` / `weights.py` / `quantize.py`(NF4) /
 `lora_targets.py` / `sampling.py` / `strategy.py` / `family.py::forward_for_loss`。
 它们 import 的上游模块在今天的上游里都还在（`library/anima/text_strategies.py`、
 `library/runtime/offloading.py`、`library/runtime/accelerator.py::prepare_dtype`、
@@ -57,7 +100,7 @@
 
 | 事项 | 结果 |
 | --- | --- |
-| 核心按原路径搬进来 | `library/models/krea2_raw/` 12 个文件、4200 行，**逐文件 sha256 与 krea2-webui 一致** |
+| 核心按原路径搬进来 | `_archive/krea2_legacy/library/krea2_raw/` 12 个文件、4200 行，**逐文件 sha256 与 krea2-webui 一致** |
 | 模块导入 | 11 个模块里 10 个直接 import 通过；只有 `quantize.py` 需要 `bitsandbytes`（`uv pip install --no-deps "bitsandbytes>=0.49.2"` 装上后通过，实测 0.50.2 + torch 2.14.1+cu132 不冲突） |
 | NF4 自包含底模 | `load_krea2_dit(..., nf4_path=...)` 自动识别 **format=v2**：264 个 Linear4bit + 159 个模型状态，**1.4~1.9s** 加载完（6.16GB 磁盘），参数 6,410,783,302 |
 | 512 档缓存直读 | latent `latents_56x72` → 5D (1,16,1,56,72)（=448×576，**1008 tokens**，正是 512 档的桶）；TE 走**训练侧同一份实现** `Krea2TextEncoderOutputsCachingStrategy.load_outputs_npz` → `hiddens (1,512,12,2560)` + `mask (1,512)`（缓存里是 12 层 MFA 堆栈，**不能自己按形状猜**） |
@@ -99,7 +142,7 @@
 
 ## ✅ 20 步真训练已跑通（2026-10-18，同一个 4060 8GB）
 
-接线落地在 `library/krea2/`（`requests.py` / `data.py` / `lora.py` / `train.py`）+
+接线落地在 `_archive/krea2_legacy/library/krea2/`（`requests.py` / `data.py` / `lora.py` / `train.py`）+
 `scripts/krea2/train.py` + `configs/krea2/lora.toml`，实测：
 
 ```

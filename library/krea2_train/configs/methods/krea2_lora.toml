@@ -1,0 +1,114 @@
+# Krea-2-Raw plain LoRA — stage 6 first-day config (single-stream MMDiT).
+#
+# docs/proposal/krea2_raw_migration.md §3 ModelFamily 边界: Krea-2 首日只做最简
+# rectified-flow 训练路径, 不实现 anima-only 能力 (LLM adapter / T5 uncond /
+# crossattn_emb 路由 / VR loss). Caption variants 和 whole-caption dropout 已由
+# Krea hiddens/mask 缓存路径独立支持, 不依赖 T5 sidecar.
+#
+# 路由: use_moe_style=false (plain LoRA stack, 无 MoE). Krea-2 LoRA target 由
+# bootstrap.py::build_net_kwargs 的 krea2_target_kwargs() 注入 (SingleStreamBlock
+# 容器 + exclude_patterns 精确排除 attn.gate/mod/norms), 不在此重复配置.
+#
+# 与 anima lora.toml 的区别:
+#   - model_family = "krea2_raw" (驱动 DiT loader / text-strategy / forward_for_loss)
+#   - pretrained_model_name_or_path = Krea-2 DiT
+#   - cache_llm_adapter_outputs 关闭 (Krea-2 无 T5 adapter)
+#   - caption variants / dropout 默认关闭，但可按训练配置开启
+#   - use_ortho / use_timestep_mask / 三轴路由全关 (首日只跑 plain LoRA)
+#   - cache_text_encoder_outputs = true (复用 _krea2_te 缓存, 不 live encode)
+
+model_family = "krea2_raw"
+pretrained_model_name_or_path = "models/diffusion_models/krea2_raw_bf16.safetensors"
+
+network_dim = 16
+# ── 2026-10-04 质量修正（本文件是 50 步热测配方，步数刻意保持不动）──
+# timestep_sampling → "flux_shift"：Krea-2 推理走 log-sigmoid mu 网格（ComfyUI 固定
+# mu=1.15），base 的 "sigmoid" 是 σ=0.5 的对数正态钟形且**不读 discrete_flow_shift**
+# （该键在 sigmoid 下是 no-op，见 library/runtime/noise.py:104-122）→ 网格错配会让
+# adapter 只在推理不会停留的 σ 区间被训练。alpha 8 → 16（= dim）：旧值 scale=0.5，
+# 逼得 ComfyUI 只能用 strength 2.0 还原训练强度。anima 不受影响（线性 mu shift）。
+network_alpha = 16
+
+# ── 2026-12-02 时间步采样定稿（覆盖上方 24-43 行 flux_shift / sigma 两次旧判断）──
+# Krea-2 LoRA 一律用 **krea2_shift**（K2 专用时间步采样）：逐样本按 latent 网格
+# 推导 mu = lin(256..6400 tokens, y1=0.5, y2=1.15)，再做 time_shift(mu, 1.0, u)。
+#   · 1024 档 mu≈0.906 ⟺ 固定 shift 2.5，与 musubi-tuner（K2 长期维护的训练路径）
+#     `--timestep_sampling krea2_shift` 逐字一致；
+#   · LoRA 在推理时施加，推理用的就是这个 shift，训练 σ 必须对齐推理分布；
+#   · 实测 σ 均值 0.677、σ<0.2 占 1.1%（未 shift 网格 0.500 / 20.0%）。
+# 旧的 "sigma"（官方 DreamBooth 参考实现的未 shift 线性网格 + U(0,1)）不再作为
+# Krea-2 配方；preflight 与训练启动都会把 sigma/uniform/sigmoid/flux_shift
+# 改写成 krea2_shift（library/training/compat_matrix.py）。
+timestep_sampling = "krea2_shift"
+discrete_flow_shift = 1.0        # krea2_shift 分支不读它；保留只为让 shift 来源可见
+weighting_scheme = "uniform"     # σ 密度 U(0,1)；loss 加权随之恒 1.0（=官方 "none"）
+
+# ── 学习率：社区认同度最高的 1e-4 + constant ─────────────────────────────────
+# 两套口径并存，本仓取"社区实践"那一套（2026-10-07 查证）：
+#   · 官方/作者（diffusers README_krea2 + 脚本 help）：**3e-4 ~ 7e-4，constant**
+#     （"lower end for a constant schedule; higher is fine with cosine"）。
+#   · 社区工具与可复现长跑的主流：**1e-4**。musubi-tuner docs/krea2.md 示例、
+#     ai-toolkit 已发布 krea2 RAW config、SimpleTuner 示例，以及绝大多数
+#     公开可复现的 krea2 LoRA 配方都是 1e-4（adamw8bit/AdamW）。
+# 训练量经验区间约 5~35 samples/image；社区真正报告过的失败模式是**过训**
+# （过饱和、构图变硬），而不是某个学习率导致塌陷。注：本仓旧值 2e-4 在公开
+# 资料里**找不到佐证**。要按官方口径回退：learning_rate = 3e-4 + constant。
+learning_rate = 1e-4
+lr_scheduler = "constant"
+lr_warmup_steps = 0   # constant 不接受非零 warmup；base.toml 的 0.05 是 5% 比例
+max_train_steps = 50            # 首日热测: 50 步验 loss 下降, 不追求收敛
+save_every_n_steps = 50
+save_last_n_steps = 1
+
+# 可选 caption 增强默认关闭；开启时由 Krea TE cache 路径消费。
+use_shuffled_caption_variants = false
+cache_llm_adapter_outputs = false
+caption_dropout_rate = 0.0
+cache_text_encoder_outputs = true
+
+# 路由 / 正交 / 时间步 mask 全关 (plain LoRA stack).
+# 三轴验证 (config.py:88): use_moe_style=False 时 route_per_layer 必须 False,
+# router_source 必须 "none".
+use_ortho = false
+use_timestep_mask = false
+use_moe_style = false
+route_per_layer = false
+router_source = "none"
+
+output_name = "krea2_lora_test"
+
+logging_dir = "output/logs"
+log_with = "tensorboard"
+
+# 24 个 constant-token buckets 在 Krea-2 combined sequence 中只形成两张
+# padded block 图 (4608/4864), 同 token family 的宽高比可直接复用。
+# PG199 NF4 full-ckpt 实测 3.370 -> 2.726s; 3080 主要收益是显存余量。
+# dynamic_seq 仍关闭，block swap 只编译 resident 块，Inductor mode 仅 default。
+attn_mode = "torch"              # cuDNN SDPA 默认；flash 为显式 opt-in
+torch_compile = true
+compile_dynamic_seq = false
+compile_block_scope = "resident"
+compile_inductor_mode = "default"
+gradient_checkpointing = true
+unsloth_offload_checkpointing = false
+selective_checkpoint = "off"
+
+# Block swap 关掉: 28 块 CPU master (22.64 GiB) + DiT bf16 CPU 副本叠加会
+# 压爆系统内存 (62GB, swap 满载被 OOM kill). grad-ckpt 省激活才是 1024 训练
+# 的正解 (阶段6 findings: block swap 只搬权重救不了激活瓶颈).
+blocks_to_swap = 0
+
+[[datasets]]
+resolution = 1024
+batch_size = 1
+caption_extension = ".txt"
+enable_bucket = true
+min_bucket_reso = 672
+max_bucket_reso = 1536
+bucket_reso_steps = 64
+bucket_no_upscale = true
+
+[[datasets.subsets]]
+image_dir = "post_image_dataset/resized"
+cache_dir = "post_image_dataset/lora"
+num_repeats = 1

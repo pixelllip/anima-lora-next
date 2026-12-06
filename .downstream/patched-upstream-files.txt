@@ -27,6 +27,8 @@ anima_daemon/README.md
 anima_daemon/server.py
 anima_daemon/mcp.py
 scripts/tasks/preprocess.py
+# Krea-2 训练走 `library/krea2_train/`（逐字 vendor）；`tasks.py lora` 的 Krea-2 分流在这一行。
+scripts/tasks/training.py
 library/lines/adapters.py
 library/moss/loader.py
 library/moss/model.py

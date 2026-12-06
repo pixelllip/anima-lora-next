@@ -1,0 +1,112 @@
+# Krea-2-Raw NF4 LoRA — 768 档变体 (8GB 卡更宽裕 / 更快的备选)
+#
+# 与 krea2_lora_4060_8gb.toml 只差分辨率档, 其余 (NF4 自包含 / swap=26 / 完整检查点 /
+# compile 关闭 / 采样关闭 / cudaMallocAsync) 完全一致 —— 理由见
+# docs/findings/krea2_4060_windows_host_ram.md 与 1024 档配置的文件头。
+#
+# ── 768 档不需要新增桶表 (此前判断有误, 已核实) ──────────────────────────────
+# 仓库的 constant-token 桶表虽然只写死了 1024 档, 但
+# library/datasets/buckets.py::make_constant_token_bucket_resolutions 在
+# max_reso != (1024,1024) 时会按面积整体缩放 (scale = sqrt(area/1024²)) 并圆整到
+# 16; 而 max_reso 由 resolution 决定 (dataset_buckets.py:45)。再加上本配置
+# bucket_no_upscale=true ⇒ 训练侧走 set_predefined_resos([]), 桶集**直接取自
+# 预处理缓存里的 (W,H)**, 所以 768 档只要预处理按 768 跑即可。
+#
+# 实测缩放的形状分布 (用仓库函数算的):
+#   resolution=768 + min_bucket_reso=672 → 只剩 8 桶 (竖版主流形状 504x1152 /
+#       600x1008 等被下界过滤) —— 不推荐。
+#   resolution=768 + min_bucket_reso=384 → 24 桶, token 2256~2400 共 8 种。
+#   → 所以此配置把 min_bucket_reso 放宽到 384。
+#
+# 注意: 768 档缩放后**不是精确常量 token**(8 种 token 数, 不是 2 种)。本配置
+# compile 关闭, 所以只影响编译图数量; 若将来开 compile, 768 档会多出几张常驻图。
+#
+# 预处理 (顺序与 1024 档相同, 只是分辨率参数变了):
+#   python scripts/preprocess/resize_images.py --src datasets/<ds> \
+#       --dst post_image_dataset/resized --resolution 768 --min_bucket_reso 384 \
+#       --max_bucket_reso 1536
+#   python scripts/preprocess/cache_latents.py --dir post_image_dataset/resized \
+#       --cache_dir post_image_dataset/lora --vae models/vae/qwen_image_vae.safetensors
+#   python -m scripts.krea2.preprocess_te_cache --dir datasets/<ds> \
+#       --cache_dir post_image_dataset/lora \
+#       --qwen3 models/text_encoders/qwen3vl_4b_bf16.safetensors --device cpu
+#   (TE 缓存与分辨率无关, 1024 档建过就能直接复用; 但两档的 VAE latent 缓存
+#    (W,H) 不同, 混用会缺桶 —— 换档务必重跑 resize + cache_latents。)
+#
+# 启动:
+#   $env:PYTORCH_CUDA_ALLOC_CONF="backend:cudaMallocAsync"
+#   .\.venv\Scripts\python.exe train.py --method krea2_lora_4060_8gb_768 --preset default
+#
+# 状态: 缩放算术已在 2026-10-03 用仓库函数验证; 端到端 768 训练尚未实跑。
+
+model_family = "krea2_raw"
+pretrained_model_name_or_path = "models/diffusion_models/krea2_raw_nf4_self_contained.safetensors"
+base_compute = "nf4"
+nf4_prequantized_path = "models/diffusion_models/krea2_raw_nf4_self_contained.safetensors"
+
+network_dim = 16
+# ── 2026-10-04 质量修正（已发布的 shinku_nte_krea2_nf4_768 是旧配方产物，不回溯）──
+# 同 krea2_lora_4060_8gb.toml：timestep_sampling → "flux_shift"（Krea-2 推理走 log-sigmoid
+# mu 网格、ComfyUI 固定 mu=1.15；base 的 "sigmoid" 是 σ=0.5 钟形且不读 discrete_flow_shift，
+# 见 library/runtime/noise.py:104-122）；alpha 8 → 16（= dim，消除 scale=0.5 逼出的
+# "strength 必须 2.0"）；步数 1000 → 210（35 张 × 6 遍）。anima 不受影响。
+network_alpha = 16
+
+# 2026-10-05 官方口径修正：见 krea2_lora_4060_8gb.toml 的同一段说明。
+# 官方训练 σ = checkpoint scheduler 的未 shift 线性网格 + U(0,1) 索引，不是
+# flux_shift 的 mu=1.15 log-sigmoid 网格。
+timestep_sampling = "krea2_shift"      # 2026-12-02：Krea-2 统一用专用时间步采样 krea2_shift（对齐 K2 推理 resolution-aware shift）
+discrete_flow_shift = 1.0
+weighting_scheme = "uniform"
+
+# 社区实践口径 1e-4 + constant（见 configs/methods/krea2_lora.toml 的查证注释）。
+learning_rate = 1e-4
+lr_scheduler = "constant"
+lr_warmup_steps = 0   # constant 不接受非零 warmup；base.toml 的 0.05 是 5% 比例
+max_train_steps = 210
+save_every_n_steps = 100
+save_last_n_steps = 2
+output_name = "shinku_nte_krea2_nf4_768"
+
+sample_prompts = ""
+sample_at_first = false
+sample_every_n_steps = 0
+sample_every_n_epochs = 0
+
+use_shuffled_caption_variants = false
+cache_llm_adapter_outputs = false
+caption_dropout_rate = 0.0
+cache_text_encoder_outputs = true
+
+use_ortho = false
+use_timestep_mask = false
+use_moe_style = false
+route_per_layer = false
+router_source = "none"
+
+attn_mode = "torch"
+torch_compile = false
+compile_dynamic_seq = false
+compile_block_scope = "resident"
+compile_inductor_mode = "default"
+gradient_checkpointing = true
+unsloth_offload_checkpointing = false
+selective_checkpoint = "off"
+blocks_to_swap = 26
+
+dataloader_pin_memory = false
+persistent_data_loader_workers = false
+
+logging_dir = "output/logs"
+log_with = "tensorboard"
+log_every_n_steps = 10
+
+[[datasets]]
+resolution = 768
+batch_size = 1
+caption_extension = ".txt"
+enable_bucket = true
+min_bucket_reso = 384
+max_bucket_reso = 1536
+bucket_reso_steps = 64
+bucket_no_upscale = true

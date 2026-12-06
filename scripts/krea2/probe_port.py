@@ -83,7 +83,7 @@ def load_text(path: Path) -> tuple[torch.Tensor, torch.Tensor, str]:
     自己按形状猜是错的来源：缓存里 `hiddens` 是 (L, layers, D) 的 12 层 MFA 堆栈，
     训练侧要的是 (B, L, D) —— 这个转换只有 strategy 那份实现说了算。
     """
-    from library.models.krea2_raw.strategy import (
+    from library.krea2_train.models.krea2_raw.strategy import (
         Krea2TextEncoderOutputsCachingStrategy,
     )
 
@@ -127,8 +127,8 @@ def main(argv: list[str] | None = None) -> int:
         print("[probe] CUDA 不可用")
         return 2
 
-    from library.models.krea2_raw.family import forward_for_loss
-    from library.models.krea2_raw.weights import load_krea2_dit
+    from library.krea2_train.models.krea2_raw.family import forward_for_loss
+    from library.krea2_train.models.krea2_raw.weights import load_krea2_dit
 
     lat_4d, lat_desc = load_latent(Path(args.latent))
     hiddens, mask, te_desc = load_text(Path(args.te))

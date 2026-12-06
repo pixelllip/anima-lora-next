@@ -1,0 +1,189 @@
+# Krea-2-Raw NF4 LoRA — 8GB 消费卡长跑配置 (RTX 4060 Laptop 8GB / 23GB host, Windows)
+#
+# 参数由实测确定, 见 docs/findings/krea2_4060_windows_host_ram.md:
+#   1024×1024 + NF4 + swap=26 + 完整检查点 → GPU peak 5.04GB (torch) / 6.83GB (nvidia-smi),
+#   avg step 25.14s, loss 0.0085 → 0.0039 (10 步探针, 判定全 True).
+#   同机对照: 768² + swap=26 → 3.73GB / 16.36s。
+#
+# 四条前提缺一不可 (不满足就是主机内存爆或显存爆, 不是算力问题):
+#   1. `base_compute=nf4` + `nf4_prequantized_path`: 直接吃自包含 v2 NF4 (6.6GB),
+#      不加载 26GB bf16 底模。两条路径都指向同一个文件是合法的 (weights.py 识别
+#      self-contained 后忽略 bf16 payload)。
+#   2. `blocks_to_swap=26`: 常驻显存 = (28-26)/28 × 6.6GB ≈ 0.5GB。swap 越低
+#      resident 块越多, 768²/swap=8 (20 块常驻) 会直接 OOM。
+#   3. `cache_text_encoder_outputs=true` 且**不配任何 sample_prompts / sample_every_*`:
+#      train_session.py 的 `qwen3_needed` 在缓存命中且无采样时为 False, 训练进程
+#      完全不加载 Qwen3-VL (8.9GB)。一旦开采样, 8.9GB TE 会和 6.6GB 模型 +
+#      5.66GB block swap master 抢同一份 23GB 内存。
+#   4. `torch_compile=false`: 8GB 卡上 compile 是净负 (reserved +2.5GB / 步时 +25%,
+#      实测见文件尾)。开启 compile 时确实只编译常驻块、swapped tail 不进图
+#      (AGENTS.md "Compile After Apply" 不变量), 但在这张卡上不划算。
+#
+# 预处理 (Krea-2 的 TE 缓存**不能**走通用 preprocess, library/preprocess/ 不认 family):
+#   python scripts/preprocess/resize_images.py --src datasets/<ds> --dst post_image_dataset/resized
+#   python scripts/preprocess/cache_latents.py --dir post_image_dataset/resized \
+#       --cache_dir post_image_dataset/lora --vae models/vae/qwen_image_vae.safetensors
+#   python -m scripts.krea2.preprocess_te_cache --dir datasets/<ds> \
+#       --cache_dir post_image_dataset/lora \
+#       --qwen3 models/text_encoders/qwen3vl_4b_bf16.safetensors --device cpu
+#   (8GB 卡必须 --device cpu: Qwen3-VL-4B bf16 ~8.9GB 放不进 8.19GB 显存)
+
+model_family = "krea2_raw"
+pretrained_model_name_or_path = "models/diffusion_models/krea2_raw_nf4_self_contained.safetensors"
+base_compute = "nf4"
+nf4_prequantized_path = "models/diffusion_models/krea2_raw_nf4_self_contained.safetensors"
+
+network_dim = 16
+# ── 2026-10-04 质量修正（已发布的 shinku_nte_krea2_nf4_1024 是旧配方产物，不回溯）──
+# · timestep_sampling 从 base 的 "sigmoid" 改为 "flux_shift"。原因：sigmoid 是 σ=0.5 的
+#   对数正态钟形，且**完全不读 discrete_flow_shift**（该键在 sigmoid 下是 no-op，见
+#   library/runtime/noise.py:104-122）；而 Krea-2 推理走 log-sigmoid mu 网格（ComfyUI 对
+#   Krea2 声明固定 mu=1.15）。网格错配 → 低 σ 端（线条/细节）没被训练 → 线条毛刺 + 还原
+#   不足。flux_shift 的 get_lin_function 端点 256→0.5 / 4096→1.15，1024 档 ≈1.15，与
+#   ComfyUI 一致。anima 不在改动范围：它的推理网格是**线性** mu shift，不是这个 log-sigmoid。
+# · network_alpha 8 → 16（= dim）。旧值 scale=0.5，逼得 ComfyUI 只有用 strength 2.0 才能
+#   还原训练强度，而 2.0 会同时放大 ΔW 的尖峰分量。
+# · max_train_steps 1000 → 210。本配置数据 35 张，1000 步 = 每张 28.6 遍（过拟合区）；210 = 6 遍。
+network_alpha = 16
+
+# ── 2026-12-02 时间步采样定稿（覆盖上方 38-43 行与旧 "sigma" 阶段的判断）──────
+# Krea-2 LoRA 一律用 **krea2_shift**（K2 专用时间步采样）：逐样本按 latent 网格
+# 推导 mu，time_shift(mu, 1.0, u)。1024 档 mu≈0.906 ⟺ 固定 shift 2.5，与
+# musubi-tuner `--timestep_sampling krea2_shift` 逐字一致；LoRA 在推理时施加，
+# 所以训练 σ 必须对齐推理的 resolution-aware shift。
+# 实测：krea2_shift σ 均值 0.677 / σ<0.2 占 1.1%；未 shift 线性网格 0.500 / 20.0%；
+# 已退役的 flux_shift 0.723 / 0.56%。旧的 "sigma"（官方 DreamBooth 参考实现的
+# 未 shift 网格）不再作为 Krea-2 配方；preflight 与训练启动会把
+# sigma/uniform/sigmoid/flux_shift 改写为 krea2_shift。
+timestep_sampling = "krea2_shift"
+discrete_flow_shift = 1.0          # krea2_shift 分支不读它；保留只为让 shift 来源可见
+weighting_scheme = "uniform"       # σ 密度 U(0,1)；loss 加权随之恒 1.0（=官方 "none"）
+
+# 学习率改用社区实践口径 1e-4 + constant（musubi / ai-toolkit / SimpleTuner 及
+# 绝大多数公开可复现的 krea2 LoRA 配方）。官方作者口径是 3e-4~7e-4 + constant；
+# 本仓旧值 2e-4 在公开资料里找不到佐证。详见 configs/methods/krea2_lora.toml 注释。
+learning_rate = 1e-4
+lr_scheduler = "constant"
+lr_warmup_steps = 0   # constant 不接受非零 warmup；base.toml 的 0.05 是 5% 比例
+max_train_steps = 210
+save_every_n_steps = 100
+save_last_n_steps = 2
+output_name = "shinku_nte_krea2_nf4_1024"
+
+# 采样显式关闭 (见文件头前提 3): 空 sample_prompts + 零间隔 → sample_preview_enabled=False
+sample_prompts = ""
+sample_at_first = false
+sample_every_n_steps = 0
+sample_every_n_epochs = 0
+
+# caption 增强全关 (Krea TE 缓存按 pristine v0 写入, 与 cache 内容保持一致)
+use_shuffled_caption_variants = false
+cache_llm_adapter_outputs = false
+caption_dropout_rate = 0.0
+cache_text_encoder_outputs = true
+
+# 三轴路由 / 正交 / 时间步 mask 全关 (plain LoRA stack; Krea-2 首日只支持最简路径)
+use_ortho = false
+use_timestep_mask = false
+use_moe_style = false
+route_per_layer = false
+router_source = "none"
+
+attn_mode = "torch"              # cuDNN SDPA; flash 为 opt-in (本次实测用它跑通)
+# torch_compile 关闭 —— 这是短跑实测的直接结论 (见文件尾 "短跑实测" 段):
+# 探针同配置 allocated 5.04GB / 25.14s per step; 训练路径带 compile 后
+# allocated 仍是 4.97GB, 但 **reserved 涨到 7.51GB** (+2.5GB 碎片), 叠加显示器
+# 1.06GB 就超出 8.19GB 物理显存 → WDDM 换页 → 主机可用内存掉到 0.3GB → 页文件抖动,
+# 步时退化到 60~90s。8GB 卡上 compile 的那点收益远不抵碎片代价。
+torch_compile = false
+compile_dynamic_seq = false
+compile_block_scope = "resident"
+compile_inductor_mode = "default"
+gradient_checkpointing = true
+unsloth_offload_checkpointing = false   # 与 blocks_to_swap 互斥 (compat_matrix 直接报错)
+selective_checkpoint = "off"
+blocks_to_swap = 26
+
+# host RAM 侧的减法: base.toml 默认 pin_memory + 常驻 dataloader worker 会各占
+# 一份锁页/进程内存, 而 block swap 的 NF4 master 已经锁掉 5.66GB。
+dataloader_pin_memory = false
+persistent_data_loader_workers = false
+
+logging_dir = "output/logs"
+log_with = "tensorboard"
+log_every_n_steps = 10
+
+# 24 个 constant-token 桶在 Krea-2 的 combined sequence 里只形成两张 padded block 图,
+# 同 token family 的不同宽高比复用同一张图。
+[[datasets]]
+resolution = 1024
+batch_size = 1
+caption_extension = ".txt"
+enable_bucket = true
+min_bucket_reso = 672
+max_bucket_reso = 1536
+bucket_reso_steps = 64
+bucket_no_upscale = true
+
+# 数据集: 只做**顶层标量**浅覆盖 —— method 配置里的 `[[datasets.subsets]]` 不被支持
+# (运行时会打印 "subset-level overrides are not supported. Ignoring `subsets`"),
+# 实际生效的是 base.toml 蓝图的子集: image_dir = post_image_dataset/resized,
+# cache_dir = post_image_dataset/lora, num_repeats = 1, recursive = true。
+# 样本总数只由 max_train_steps 决定 (batch=1, 1000 步 = 每张图约 28 遍),
+# num_repeats 只影响 epoch 计数, 所以与 base 的 1 并无冲突。
+# (上面那一块 [[datasets]] 就是唯一一份, 不要重复声明 —— 重复声明会被当成 override
+#  索引 1 静默忽略, 只是让文件难读。)
+
+# ── 存档行为 (交付须知) ─────────────────────────────────────────────────────
+# save_every_n_steps=100 会写出 `{output_name}-step00000100.safetensors` 这类
+# 步编号文件, 但 save_last_n_steps=2 会在下一次存档时**删掉更早的**, 所以进程本身
+# 只保留最后 2 个中间版本 + 最终的 `{output_name}.safetensors`。
+# 想要全部中间版本: 跑一个守护把新出现的 `*-step*.safetensors` 复制到
+# output/ckpt/preserved/ (本轮 2026-10-03 通宵训练即如此保全)。
+# 若要原生保留全部中间版本, 把 save_last_n_steps 设为 **-1** (本仓库里 None/-1 才是
+# "不裁剪"; ⚠️ 0 的含义是"只保留 1 个", 见 library/training/checkpoints.py::
+# _save_last_keep_count —— 2026-10-03 实测确认: 0 会把 step3 的文件裁掉只留 step6)。
+
+# ── 短跑实测 (2026-10-03, RTX 4060 Laptop 8GB / 23GB host, Windows, 1024²) ──
+#
+#   组合 (均为 6~8 步 train.py)        reserved   nvidia-smi 峰值   稳态步时
+#   compile + pin_memory (HDR 开)      7.51GB     7853MiB        63~70s
+#   无 compile (HDR 开)                7.25GB     7845MiB        67s
+#   无 compile (HDR 关)                7.25GB     7777MiB        21.2s
+#   无 compile + async (HDR 关)        6.09GB     7102MiB        21.6s   ← 采用本行
+#
+# 可靠结论 (同程序对照):
+#   1. **torch_compile 在 8GB 上是净负**: reserved 多约 2.5GB、步时反而更慢。
+#      探针 (不带 compile) 同配置 allocated 5.04GB / 25.14s。
+#   2. `expandable_segments` 在 Windows **不支持** (`not supported on this platform`);
+#      改 `PYTORCH_CUDA_ALLOC_CONF=backend:cudaMallocAsync` → 实测 reserved 7.25→6.09GB、
+#      nvidia-smi 峰值 7777→7102MiB, 速度持平。启动务必带上这个环境变量。
+#   3. ⚠️ **HDR/显示器的收益没有可靠归因**: 上表 HDR 开/关两行 reserved 都是 7.25GB、
+#      峰值 7845 vs 7777MiB (都没超物理 8188MiB), 步时却是 67s vs 21.2s —— 内存没爆,
+#      所以"WDDM 超额订阅导致 3 倍慢"对这个对照**不成立**。空闲态实测 HDR 只差约
+#      120MiB (开 778 vs 关 656MiB)。早前"HDR 占约 1GB、最大单点收益"是跨程序比较,
+#      已作废。保留的实操建议只有一条: **沿用 HDR 关的桌面状态** (那是通宵跑通过的
+#      状态), 并别让其它程序抢内存/GPU。
+#
+# ── 本轮实际结果 (2026-10-03 通宵, 本配置原样跑) ───────────────────────────
+#
+#   00:37:42 → 05:57:50 = 5h20m, 1000/1000 步
+#   步时 19.07s (从 19.74 缓慢优化, 全程无劣化)
+#   GPU 6833→6968MiB, 87~92W, 100% util, 70°C; reserved 5.97→6.03GB (无泄漏)
+#   主机空闲内存 1.4~3.2GB, 全程未耗尽
+#   产物: output/ckpt/preserved/ 下每 100 步一个存档共 10 个 + 收尾存档 (各 92MB),
+#         落盘 metadata 已核验 ss_model_family=krea2_raw / dim16 / alpha8
+#   出图验证: output/tests/shinku_nte_krea2_nf4_1024_step1000_512.png
+#             (龙角/龙尾/黑紫挑染/粉眼/敞胸白衬衫+工牌/雨夜湿身 全部命中, 可泛化构图)
+#   loss 全程 0.1114±0.0077 统计持平 —— **不代表没学到**: 权重侧 |lora_up| 均值 +130%、
+#   最大 ×4.1。flow-matching 的 avr_loss 对 35 张小数据集是钝指标, 判断看权重范数或出图。
+#
+# ⚠️ 已知强度折扣: network_alpha=8 / network_dim=16 → scale = 0.5
+#   (networks/lora_modules/base.py:80), 即 ComfyUI 里权重设 1.0 实际只有一半强度。
+#   若重训 Raw, 建议 alpha=dim (16/16) —— 纯白捡一倍强度, 不增加任何显存。
+#   已按此落地 Turbo 版: configs/methods/krea2_turbo_4060_8gb.toml
+#   (底模换 Krea-2 Turbo NF4 以对齐 ComfyUI 推理 + alpha=16 + lr=1e-4 + 1500 步)。
+#
+# 启动命令:
+#   $env:PYTORCH_CUDA_ALLOC_CONF="backend:cudaMallocAsync"
+#   .\.venv\Scripts\python.exe train.py --method krea2_lora_4060_8gb --preset default

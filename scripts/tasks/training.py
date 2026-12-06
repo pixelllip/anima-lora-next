@@ -55,6 +55,17 @@ def _easyadapter() -> str:
 
 
 def cmd_lora(extra):
+    """LoRA family. Krea-2 methods are routed to the vendored chain.
+
+    Krea-2 keeps its own training implementation (``library/krea2_train/``, copied
+    verbatim from ``krea2-webui``) while Anima stays on upstream's trainer. The command
+    line is the same for both: ``python tasks.py lora METHOD=<method> PRESET=<preset>``.
+    See ``scripts/tasks/krea2.py`` and ``downstream/owned-paths.txt``.
+    """
+    from .krea2 import cmd_lora as _krea2_cmd_lora, krea2_method
+
+    if krea2_method():
+        return _krea2_cmd_lora(extra)
     train("lora", extra)
 
 

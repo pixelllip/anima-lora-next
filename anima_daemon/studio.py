@@ -174,7 +174,7 @@ _FIELD_CHOICES = {
     "lr_scheduler": ["constant", "cosine", "cosine_with_restarts", "polynomial", "linear"],
     "mixed_precision": ["bf16", "fp16", "no"],
     "attn_mode": ["flex", "flash", "torch", "sdpa"],
-    "timestep_sampling": ["sigmoid", "uniform", "sigma", "shift"],
+    "timestep_sampling": ["sigmoid", "uniform", "sigma", "shift", "krea2_shift"],
     "save_model_as": ["safetensors"],
     "router_source": ["sigma", "fei", "pooled_text"],
     "use_moe_style": ["shared_A", "false"],
@@ -491,6 +491,7 @@ _KREA2_GROUPS = (
     ("budget", "训练预算"),
     ("runtime", "显存与运行"),
     ("save", "保存与日志"),
+    ("compat", "旧链路参数（新链路不读取）"),
 )
 _KREA2_META = {
     "output_name": {
@@ -516,6 +517,11 @@ _KREA2_META = {
         "label": "缓存目录 cache",
         "group": "data",
         "help": "krea2-webui 预处理产物：*_anima.npz + *_krea2_te.safetensors。512 档必须重跑 resize + cache_latents，不能复用 1024 档。",
+    },
+    "image_dir": {
+        "label": "图片目录 image_dir",
+        "group": "data",
+        "help": "与 cache 配对的原图目录（上游 base.toml 的 resized_image_dir）。训练按图片主干名配对两份缓存。",
     },
     "output": {
         "label": "产物路径 output",
@@ -563,7 +569,13 @@ _KREA2_META = {
         "choices": ["constant", "cosine", "linear"],
     },
     "warmup_steps": {"label": "warmup 步数", "group": "budget", "min": 0, "step": 1},
-    "weight_decay": {"label": "weight decay", "group": "budget", "min": 0, "step": 0.01},
+    "weight_decay": {
+        "label": "weight decay（旧）",
+        "group": "compat",
+        "min": 0,
+        "step": 0.01,
+        "help": "旧手写 trainer 的键；vendored 训练链路没有对应 flag，不生效。",
+    },
     "optimizer_type": {
         "label": "优化器",
         "group": "budget",
@@ -571,8 +583,22 @@ _KREA2_META = {
         "help": "adamw8bit 在 8GB 卡上再省 ~0.13GiB；不能与旧的 fp32 AdamW state 混用续训。",
     },
     "seed": {"label": "随机种子", "group": "budget", "step": 1},
-    "sigma_min": {"label": "σ 下限", "group": "budget", "min": 0, "max": 1, "step": 0.01},
-    "sigma_max": {"label": "σ 上限", "group": "budget", "min": 0, "max": 1, "step": 0.01},
+    "sigma_min": {
+        "label": "σ 下限（旧）",
+        "group": "compat",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "help": "Krea-2 的 σ 由 krea2_shift 按 latent 网格决定，这两个键不再参与。",
+    },
+    "sigma_max": {
+        "label": "σ 上限（旧）",
+        "group": "compat",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "help": "同上：σ 由 krea2_shift 决定。",
+    },
     "blocks_to_swap": {
         "label": "块交换 blocks_to_swap",
         "group": "runtime",
@@ -585,13 +611,18 @@ _KREA2_META = {
         "group": "runtime",
         "help": "用计算换显存；低显存必备。",
     },
-    "device": {"label": "设备", "group": "runtime", "choices": ["cuda", "cpu"]},
+    "device": {
+        "label": "设备（旧）",
+        "group": "compat",
+        "choices": ["cuda", "cpu"],
+        "help": "vendored 链路恒用 CUDA（accelerate 决定），该键不生效。",
+    },
     "mem_cache_size": {
-        "label": "常驻样本窗口",
-        "group": "runtime",
+        "label": "常驻样本窗口（旧）",
+        "group": "compat",
         "min": 0,
         "step": 1,
-        "help": "TE 缓存每张约 31.46MB；372 张全进内存会顶爆宿主，默认 8。",
+        "help": "旧手写 trainer 的内存窗口；vendored 链路按 dataloader 策略取缓存，该键不生效。",
     },
     "save_every_n_steps": {
         "label": "每 N 步保存（0=只存最后）",
@@ -615,13 +646,19 @@ def _krea2_request():
     try:
         # Imported through importlib on purpose: the daemon's stdlib-only
         # invariant AST-scans top-level ``import`` statements, and this is a
-        # lazy, per-request dependency on the training library.
+        # lazy, per-request dependency on the studio's Krea-2 form schema.
         import importlib
 
-        module = importlib.import_module("library.krea2.requests")
+        module = importlib.import_module("anima_daemon.studio_krea2")
         return module.TrainRequest
     except Exception as e:  # noqa: BLE001
         raise StudioError(f"Krea-2 请求定义不可用（{e}）")
+
+
+def _krea2_translator():
+    import importlib
+
+    return importlib.import_module("anima_daemon.studio_krea2")
 
 
 def _krea2_defaults(project: dict) -> dict:
@@ -668,6 +705,7 @@ def _krea2_outputs(values: dict) -> list[dict]:
 
 def _krea2_checks(values: dict) -> dict:
     cache = _krea2_abs(values.get("cache"))
+    images = _krea2_abs(values.get("image_dir"))
     model = _krea2_abs(values.get("model"))
     npz = 0
     if cache.is_dir():
@@ -675,10 +713,21 @@ def _krea2_checks(values: dict) -> dict:
             npz = sum(1 for _ in cache.rglob("*.npz"))
         except OSError:
             npz = 0
+    images_count = 0
+    if images.is_dir():
+        try:
+            images_count = sum(
+                1 for _ in images.rglob("*") if _.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+            )
+        except OSError:
+            images_count = 0
     return {
         "cache": str(cache),
         "cacheExists": cache.is_dir(),
         "cacheFiles": npz,
+        "imageDir": str(images),
+        "imageDirExists": images.is_dir(),
+        "imageFiles": images_count,
         "model": str(model),
         "modelExists": model.is_file(),
         "output": str(values.get("output") or ""),
@@ -823,16 +872,26 @@ def enqueue_krea2_train(slug: str, manager: Any, body: dict) -> dict:
     cfg = _krea2_file(slug)
     if not cfg.is_file():
         raise StudioError("还没有 krea2.toml；先保存参数")
+    if not checks["imageDirExists"] or not checks["imageFiles"]:
+        raise StudioError(
+            f"Krea-2 图片目录不存在或为空：{checks['imageDir']}；"
+            "训练按图片主干名配对缓存的 _anima.npz 与 _krea2_te.safetensors"
+        )
+    # Translate the studio form into a per-project configs root for the vendored chain
+    # (upstream's base -> preset -> method), then run the same CLI upstream runs.
+    configs_root = project_dir(slug) / "krea2-configs"
     try:
-        rel = cfg.relative_to(config.ROOT).as_posix()
-    except ValueError:
-        # Tests point PROJECTS_DIR at a temp tree; production always lives under ROOT.
-        rel = str(cfg)
+        _krea2_translator().write_config_root(info["values"], slug, configs_root)
+    except FileNotFoundError as e:
+        raise StudioError(f"Krea-2 配置模板缺失：{e}") from e
     label = f"krea2:{slug}:train"
     job = manager.submit_command(
         label=label,
-        argv=["scripts/krea2/train.py", "--config", rel],
-        extra_env={"PYTORCH_CUDA_ALLOC_CONF": "backend:cudaMallocAsync"},
+        argv=["scripts/krea2/train.py", "--method", slug, "--preset", "default"],
+        extra_env={
+            "ANIMA_CONFIGS_ROOT": str(configs_root),
+            "PYTORCH_CUDA_ALLOC_CONF": "backend:cudaMallocAsync",
+        },
         start=True,
         stall_timeout=0,
     )
@@ -843,6 +902,7 @@ def enqueue_krea2_train(slug: str, manager: Any, body: dict) -> dict:
         "job_id": job.id,
         "state": job.state,
         "config_path": str(cfg),
+        "configs_root": str(configs_root),
         "output": info["values"].get("output"),
     }
 

@@ -9,14 +9,19 @@ additive .downstream/upstream-base
 additive .downstream/patched-upstream-files.txt
 additive downstream/owned-paths.txt
 additive downstream/krea2-line-plan.md
-additive gui/i18n/cn_overlay.json
-additive gui/i18n/overlay.py
-additive library/krea2/README.md
+# Krea-2：旧的手写 line（library/krea2/** + library/models/krea2_raw/**）已于 2026-12-06
+# 归档到 _archive/krea2_legacy/；这两条留着，是为了让「删除」也落在本清单覆盖范围内。
 additive library/krea2/**
 additive library/models/krea2_raw/**
+additive _archive/krea2_legacy/**
+additive library/krea2_train/**
 additive scripts/krea2/**
+additive scripts/tasks/krea2.py
+additive anima_daemon/studio_krea2.py
+additive tests/test_krea2_train_vendor.py
+additive gui/i18n/cn_overlay.json
+additive gui/i18n/overlay.py
 additive configs/krea2/**
-additive scripts/krea2/probe_port.py
 additive scripts/downstream/upstream-sync.ps1
 additive .github/workflows/upstream-sync.yml
 additive anima_daemon/studio.py
@@ -48,6 +53,7 @@ patched anima_daemon/README.md
 patched anima_daemon/server.py
 patched anima_daemon/mcp.py
 patched scripts/tasks/preprocess.py
+patched scripts/tasks/training.py
 patched library/lines/adapters.py
 patched library/moss/loader.py
 patched library/moss/model.py

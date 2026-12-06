@@ -431,9 +431,35 @@ def test_krea2_config_is_its_own_table_and_train_submits_the_cli(sandbox):
         "krea_demo",
         {"values": {"cache": str(cache), "model": str(model), "output": str(sandbox / "out.safetensors")}},
     )
+    with pytest.raises(studio.StudioError, match="图片目录"):
+        studio.enqueue_krea2_train("krea_demo", manager, {})
+    assert not manager.calls, "缺图片目录时不许入队"
+
+    images = sandbox / "images"
+    images.mkdir()
+    (images / "a.png").write_bytes(b"x")
+    studio.save_project_krea2("krea_demo", {"values": {"image_dir": str(images)}})
     job = studio.enqueue_krea2_train("krea_demo", manager, {})
     assert job["stage"] == "krea2"
     call = manager.calls[-1][1]
-    assert call["argv"][0] == "scripts/krea2/train.py"
-    assert call["argv"][1] == "--config"
+    # Upstream's command shape: `train.py --method <method> --preset <preset>`.
+    assert call["argv"] == [
+        "scripts/krea2/train.py",
+        "--method",
+        "krea_demo",
+        "--preset",
+        "default",
+    ]
     assert call["extra_env"]["PYTORCH_CUDA_ALLOC_CONF"] == "backend:cudaMallocAsync"
+    configs_root = Path(job["configs_root"])
+    assert call["extra_env"]["ANIMA_CONFIGS_ROOT"] == str(configs_root)
+    assert configs_root.is_dir()
+    method_text = (configs_root / "methods" / "krea_demo.toml").read_text(encoding="utf-8")
+    assert 'model_family = "krea2_raw"' in method_text
+    assert "network_dim = 8" in method_text
+    assert 'krea2_target_preset = "krea2_full"' in method_text
+    base_text = (configs_root / "base.toml").read_text(encoding="utf-8")
+    # TOML basic strings escape backslashes, so compare the escaped form.
+    assert str(cache).replace("\\", "\\\\") in base_text, "base.toml 必须指向本项目的缓存目录"
+    assert str(images).replace("\\", "\\\\") in base_text, "base.toml 必须指向本项目的图片目录"
+    assert (configs_root / "presets.toml").is_file()
